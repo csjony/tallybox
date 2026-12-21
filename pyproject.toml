@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tallybox"
+version = "0.1.0"
+description = "Receipt photos to expense records on AWS: Lambda, DynamoDB, Claude on Bedrock, an EC2 import worker."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Md. Jamshedul Hoque" }]
+requires-python = ">=3.12"
+dependencies = ["anthropic[bedrock]>=2.20", "pydantic>=2.10", "boto3>=1.38"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "moto[s3,dynamodb,sqs]>=5", "ruff>=0.11", "mypy>=1.15", "boto3-stubs[s3,dynamodb,sqs]"]
+
+[project.scripts]
+tallybox-worker = "tallybox.worker:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tallybox"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
