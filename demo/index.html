@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tallybox: receipt photos to expense records on AWS</title>
+<meta name="description" content="Receipt photos to expense records on AWS: Lambda, API Gateway, S3, DynamoDB, Claude on Amazon Bedrock, SQS and EC2 workers, all in Terraform.">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">Tallybox <small>receipts to expense records</small></a>
+  <nav><a href="https://github.com/csjony/tallybox">Source on GitHub</a></nav>
+</div></header>
+<main class="wrap">
+  <section class="hero">
+    <h1>Snap a receipt. Get an expense record you can trust.</h1>
+    <p>Tallybox uploads receipt photos straight to S3, has Claude on Amazon Bedrock read the merchant, date, amounts, tax and line items, and runs plain checks before anything counts as an expense. Anything doubtful waits for a person. Big zip imports go to EC2 workers through SQS.</p>
+    <div class="chips"><span class="chip">Python 3.13</span><span class="chip">AWS Lambda</span><span class="chip">API Gateway + Cognito</span><span class="chip">S3</span><span class="chip">DynamoDB single-table</span><span class="chip">Claude on Bedrock</span><span class="chip">SQS + EC2 Spot</span><span class="chip">Terraform</span><span class="chip">moto</span></div>
+  </section>
+  <section>
+    <h2>How a receipt moves</h2>
+    <div class="flow"><pre class="mermaid">
+flowchart LR
+    APP([app]) -- POST /receipts --> API[API Lambda<br/>Cognito JWT]
+    API -- presigned POST --> APP
+    APP -- photo --> S3[(S3 receipts/)]
+    S3 -- ObjectCreated --> EX[extract Lambda]
+    EX -- image --> BR[Claude on Bedrock<br/>structured output]
+    BR --> CK{plain checks}
+    CK -- pass --> OK[EXTRACTED]
+    CK -- doubt --> RV[NEEDS_REVIEW]
+    OK & RV --> DB[(DynamoDB)]
+    APP -- PATCH with If-Match --> DB
+    APP -- zip --> S3I[(S3 imports/)] --> Q[[SQS]] --> W[EC2 workers<br/>0 to 3, Spot]
+    W --> S3
+    </pre></div>
+    {{TERRAFORM}}
+  </section>
+  <section style="margin-top:26px">
+    <h2>A real run of the pipeline</h2>
+    <p class="muted">This needs an AWS account and Bedrock access to run for real, so CI ran it on {{WHEN}} against moto, the in-memory AWS used by the tests, with the model's readings written into the demo script. Everything after the reading is the app's own code. Each upload event was delivered twice, as S3 sometimes does; the second was ignored.</p>
+    {{RUN}}
+    <h3>A person fixes the misread total</h3>
+    <p class="muted">Corrections use optimistic locking, so two open tabs can't overwrite each other.</p>
+    {{REVIEW}}
+    <h3>The monthly report counts only checked receipts</h3>
+    {{REPORT}}
+  </section>
+</main>
+<footer class="wrap">Tallybox is a portfolio project by Md. Jamshedul Hoque, built with AI-assisted engineering. It has not been deployed to a production account. The receipts above are made up.</footer>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'neutral' });
+</script>
+</body>
+</html>

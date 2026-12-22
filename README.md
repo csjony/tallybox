@@ -8,6 +8,8 @@ Tallybox turns photos of receipts into expense records. Someone snaps a receipt,
 
 > Portfolio project, built with AI-assisted engineering. It has not been deployed to a production account; the Terraform is validated and linted in CI.
 
+**[See a real run](https://csjony.github.io/tallybox/)**: CI runs the upload, extraction checks, review and monthly report on in-memory AWS (moto) with made-up receipts, and publishes the results with the architecture.
+
 ## How it works
 
 ```
