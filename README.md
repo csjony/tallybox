@@ -8,7 +8,11 @@ Tallybox turns photos of receipts into expense records. Someone snaps a receipt,
 
 > Portfolio project, built with AI-assisted engineering. It has not been deployed to a production account; the Terraform is validated and linted in CI.
 
-**[See a real run](https://csjony.github.io/tallybox/)**: CI runs the upload, extraction checks, review and monthly report on in-memory AWS (moto) with made-up receipts, and publishes the results with the architecture.
+**[Review the receipts yourself](https://csjony.github.io/tallybox/)**: CI runs the real pipeline (upload, the S3 event delivered twice, extraction, checks, DynamoDB records, a correction with optimistic locking, the monthly report) on in-memory AWS (moto) with twelve made-up receipts, and publishes them as a review queue. Open a receipt to see the photo next to what Claude read, the checks that flagged it and everything that happened to it; fix a misread total and watch the checks pass and the report update; save again from a "second tab" to get the 412 the API would send. The page proves on load that its copy of the checks gives the same answers as the Python code on every reading CI ran.
+
+| A receipt waiting for a person | The monthly report |
+|---|---|
+| [![The review queue with a misread receipt](https://csjony.github.io/tallybox/shots/review.png)](https://csjony.github.io/tallybox/) | [![Totals per category from checked receipts](https://csjony.github.io/tallybox/shots/report.png)](https://csjony.github.io/tallybox/#report) |
 
 ## How it works
 

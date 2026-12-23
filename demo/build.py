@@ -10,12 +10,12 @@ records, a person's correction with optimistic locking, and the monthly report.
 
 from __future__ import annotations
 
-import html
 import json
 import re
 import shutil
 import sys
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,12 +24,13 @@ import boto3
 from moto import mock_aws
 
 from tallybox.extract import Extractor
-from tallybox.models import Correction
+from tallybox.models import CATEGORIES, Correction, Extraction, review_reasons
 from tallybox.process import process_object
 from tallybox.store import ReceiptStore, StaleUpdate, month_report, new_receipt_id
 
 HERE = Path(__file__).parent
 TABLE, BUCKET, USER = "tallybox-demo", "tallybox-demo-receipts", "demo-user"
+REVIEW_BELOW = 0.8
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 200
 TODAY = datetime.now(UTC).date()
 
@@ -114,7 +115,100 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
         },
     ),
     ("A photo of a cat", {"is_receipt": False, "confidence": 0.99}),
+    (
+        "Taxi to the airport",
+        {
+            "is_receipt": True,
+            "merchant": "FreeNow",
+            "purchase_date": day(8),
+            "currency": "EUR",
+            "total": "34.60",
+            "tax": "2.26",
+            "category": "transport",
+            "confidence": 0.95,
+            "line_items": [],
+        },
+    ),
+    (
+        "Team dinner",
+        {
+            "is_receipt": True,
+            "merchant": "Trattoria Sole",
+            "purchase_date": day(9),
+            "currency": "EUR",
+            "total": "186.50",
+            "tax": "29.78",
+            "category": "meals",
+            "confidence": 0.9,
+            "line_items": [{"description": "Dinner for six", "amount": "156.72"}],
+        },
+    ),
+    (
+        "Conference ticket",
+        {
+            "is_receipt": True,
+            "merchant": "DevConf Europe",
+            "purchase_date": day(12),
+            "currency": "USD",
+            "total": "349.00",
+            "tax": "0",
+            "category": "other",
+            "confidence": 0.97,
+            "line_items": [{"description": "Early-bird pass", "amount": "349.00"}],
+        },
+    ),
+    (
+        "Blurry coffee receipt",
+        {
+            "is_receipt": True,
+            "merchant": "Kaffeehaus Mitte",
+            "purchase_date": None,
+            "currency": "EUR",
+            "total": "7.80",
+            "tax": "1.25",
+            "category": "meals",
+            "confidence": 0.84,
+            "line_items": [],
+        },
+    ),
+    (
+        "Flight to the client",
+        {
+            "is_receipt": True,
+            "merchant": "Lufthansa",
+            "purchase_date": day(11),
+            "currency": "EUR",
+            "total": "212.40",
+            "tax": "0",
+            "category": "travel",
+            "confidence": 0.98,
+            "line_items": [],
+        },
+    ),
+    (
+        "Airport parking",
+        {
+            "is_receipt": True,
+            "merchant": "Q-Park",
+            "purchase_date": day(11),
+            "currency": "EUR",
+            "total": "18.00",
+            "tax": "2.87",
+            "category": "transport",
+            "confidence": 0.94,
+            "line_items": [],
+        },
+    ),
 ]
+
+# What is actually printed on each photo, where it differs from the reading (for the
+# drawn receipts on the demo page). The misread total and the missing date are the point.
+PRINTED: dict[str, dict[str, Any]] = {
+    "Office supplies, misread total": {"total": "45.00"},
+    "Blurry coffee receipt": {"purchase_date": day(4), "blurry": True},
+    "Faded hotel receipt": {"faded": True},
+    "A photo of a cat": {"cat": True},
+}
 
 
 def reply(payload: dict[str, Any] | str) -> Any:
@@ -132,21 +226,7 @@ class ScriptedModel:
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=lambda **_: self.replies.pop(0)))
 
 
-def esc(v: Any) -> str:
-    return html.escape("" if v is None else str(v))
-
-
-def table(head: list[str], rows: list[list[str]]) -> str:
-    th = "".join(f"<th>{h}</th>" for h in head)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
-    return f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>"
-
-
-def badge(status: str) -> str:
-    return f"<span class='st st-{status.lower()}'>{status.replace('_', ' ').lower()}</span>"
-
-
-def terraform_resources() -> str:
+def terraform_counts() -> dict[str, int]:
     counts: dict[str, int] = {}
     for tf in sorted((HERE.parent / "infra" / "terraform").glob("*.tf")):
         for kind in re.findall(r'^resource "(aws_[a-z0-9_]+)"', tf.read_text(), flags=re.M):
@@ -172,13 +252,42 @@ def terraform_resources() -> str:
     merged: dict[str, int] = {}
     for group, n in counts.items():
         merged[names.get(group, group)] = merged.get(names.get(group, group), 0) + n
-    ordered = sorted(merged.items(), key=lambda kv: -kv[1])
-    chips = "".join(f"<span class='chip'>{esc(k)} · {n}</span>" for k, n in ordered)
-    return f"<p class='muted'>{sum(merged.values())} resources in Terraform:</p><div class='chips'>{chips}</div>"
+    return dict(sorted(merged.items(), key=lambda kv: -kv[1]))
+
+
+def plain(v: Any) -> Any:
+    """DynamoDB values (Decimal, sets) as JSON."""
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, dict):
+        return {k: plain(x) for k, x in v.items()}
+    if isinstance(v, list | tuple | set):
+        return [plain(x) for x in v]
+    return v
+
+
+def check_cases() -> list[dict[str, Any]]:
+    """The review checks on readings and variants, from the Python code, so the page can
+    prove its JavaScript copy of them (used while a person edits) gives the same reasons."""
+    cases: list[dict[str, Any]] = []
+    base = dict(READINGS[3][1])  # type: ignore[arg-type]
+    variants: list[dict[str, Any]] = [r for _, r in READINGS if isinstance(r, dict) and r.get("is_receipt")]
+    variants += [
+        base | {"total": "45.00"},
+        base | {"total": "37.70", "tax": "0"},
+        base | {"total": "-1"},
+        base | {"merchant": ""},
+        base | {"confidence": 0.79, "purchase_date": day(-1)},
+        base | {"line_items": [], "tax": None},
+    ]
+    for v in variants:
+        x = Extraction.model_validate(v)
+        cases.append({"reading": json.loads(x.model_dump_json()), "reasons": review_reasons(x, TODAY, REVIEW_BELOW)})
+    return cases
 
 
 def main(out: Path) -> None:
-    rows: list[list[str]] = []
+    receipts: list[dict[str, Any]] = []
     with mock_aws():
         ddb = boto3.resource("dynamodb", region_name="eu-west-1")
         tbl = ddb.create_table(
@@ -200,30 +309,37 @@ def main(out: Path) -> None:
         s3 = boto3.client("s3", region_name="eu-west-1")
         s3.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "eu-west-1"})
         store = ReceiptStore(tbl)
-        extractor = Extractor(ScriptedModel([reply(r) for _, r in READINGS]), "anthropic.claude-opus-5-5", 0.8)
+        extractor = Extractor(ScriptedModel([reply(r) for _, r in READINGS]), "anthropic.claude-opus-5-5", REVIEW_BELOW)
 
         ids: dict[str, str] = {}
-        for i, (label, _) in enumerate(READINGS):
+        for i, (label, reading) in enumerate(READINGS):
             rid = new_receipt_id(datetime.now(UTC) + timedelta(seconds=i))
             key = f"receipts/{USER}/{rid}.jpg"
             store.create_pending(USER, rid, key)
             s3.put_object(Bucket=BUCKET, Key=key, Body=JPEG)
             etag = s3.head_object(Bucket=BUCKET, Key=key)["ETag"]
-            process_object(store, s3, extractor, BUCKET, key, etag, 10 * 1024 * 1024)
+            first = process_object(store, s3, extractor, BUCKET, key, etag, 10 * 1024 * 1024)
             again = process_object(store, s3, extractor, BUCKET, key, etag, 10 * 1024 * 1024)
             assert again == "duplicate"  # S3 can deliver an event twice; the second is ignored
             ids[label] = rid
             item = store.get(USER, rid) or {}
-            reasons = item.get("review_reasons") or []
-            amount = f"{esc(item.get('total'))} {esc(item.get('currency'))}" if item.get("total") else "&ndash;"
-            rows.append(
-                [
-                    esc(label),
-                    esc(item.get("merchant")) or "&ndash;",
-                    amount,
-                    badge(item["status"]),
-                    esc("; ".join(reasons)),
-                ]
+            printed = (reading if isinstance(reading, dict) else {}) | PRINTED.get(label, {})
+            receipts.append(
+                {
+                    "label": label,
+                    "id": rid,
+                    "key": key,
+                    "item": plain({k: v for k, v in item.items() if k not in ("PK", "SK", "GSI1PK", "GSI1SK")}),
+                    "printed": plain(printed),
+                    "trace": [
+                        "POST /receipts: a presigned S3 POST, at most 10 MB, images only",
+                        f"S3 stored {key} ({len(JPEG)} bytes)",
+                        f"ObjectCreated: the extract Lambda claimed it for ETag {etag.strip(chr(34))[:8]}… ({first})",
+                        "The same S3 event again: ignored as a duplicate",
+                        "Claude on Bedrock returned the reading as structured output",
+                        f"DynamoDB: {item.get('status')}, version {item.get('version')}",
+                    ],
+                }
             )
 
         # A person fixes the misread total. A second tab still holding the old version is refused.
@@ -234,26 +350,27 @@ def main(out: Path) -> None:
             store.apply_correction(USER, rid, Correction(total="40.00"), int(before["version"]))
             stale = "accepted (unexpected)"
         except StaleUpdate:
-            stale = "refused: the receipt changed since that tab loaded it"
-        review = (
-            f'PATCH /receipts/{rid}  If-Match: {before["version"]}  {{"total": "45.00"}}\n'
-            f"  → {fixed['status']}, total {fixed['total']}, version {fixed['version']}\n\n"
-            f'same PATCH from a second tab, still If-Match: {before["version"]}  {{"total": "40.00"}}\n'
-            f"  → 412 Precondition Failed, {stale}"
-        )
-        receipts = [i for i in tbl.scan()["Items"] if str(i["SK"]).startswith("RECEIPT#")]
-        report = month_report(receipts)
+            stale = "412"
+        assert stale == "412"
+        review = {"id": rid, "before_version": int(before["version"]), "after": plain(fixed)}
+        report_after = month_report([i for i in tbl.scan()["Items"] if str(i["SK"]).startswith("RECEIPT#")])
 
-    page = (HERE / "index.html").read_text()
-    page = page.replace("{{RUN}}", table(["Photo", "Merchant read", "Total", "Result", "Why"], rows))
-    page = page.replace("{{REVIEW}}", f"<pre class='term'>{esc(review)}</pre>")
-    page = page.replace("{{REPORT}}", f"<pre class='term'>{esc(json.dumps(report, indent=2))}</pre>")
-    page = page.replace("{{TERRAFORM}}", terraform_resources())
-    page = page.replace("{{WHEN}}", datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    data = {
+        "when": datetime.now(UTC).isoformat(timespec="seconds"),
+        "today": TODAY.isoformat(),
+        "review_below": REVIEW_BELOW,
+        "categories": list(CATEGORIES),
+        "receipts": receipts,
+        "review": review,
+        "report_after_review": report_after,
+        "checks": check_cases(),
+        "terraform": terraform_counts(),
+    }
     out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(page)
-    shutil.copy(HERE / "demo.css", out / "demo.css")
-    print(f"wrote {out / 'index.html'}")
+    (out / "data.json").write_text(json.dumps(data, ensure_ascii=False))
+    for name in ("index.html", "app.js", "demo.css"):
+        shutil.copy(HERE / name, out / name)
+    print(f"wrote {out}: {len(receipts)} receipts, {len(data['checks'])} check cases")
 
 
 if __name__ == "__main__":
