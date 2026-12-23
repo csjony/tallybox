@@ -91,7 +91,7 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
             "purchase_date": day(2),
             "currency": "EUR",
             "total": "4.50",
-            "tax": "7.20",
+            "tax": "7.30",
             "category": "office",
             "confidence": 0.88,
             "line_items": [
