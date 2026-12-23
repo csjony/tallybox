@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tallybox: receipt photos to expense records on AWS</title>
+<meta name="description" content="Receipt photos to expense records on AWS: Lambda, API Gateway, S3, DynamoDB, Claude on Amazon Bedrock, SQS and EC2 workers, all in Terraform. Review the receipts from CI's run yourself.">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">Tallybox <small>receipts to expense records</small></a>
+  <nav><a href="#review">Review queue</a><a href="#report">Monthly report</a><a href="#aws">On AWS</a><a href="https://github.com/csjony/tallybox">Source on GitHub</a></nav>
+</div></header>
+<main class="wrap">
+  <section class="hero">
+    <h1>Snap a receipt. Get an expense record you can trust.</h1>
+    <p>Tallybox uploads receipt photos straight to S3, has Claude on Amazon Bedrock read the merchant, date, amounts, tax and line items, and runs plain checks before anything counts as an expense. Anything doubtful waits for a person. Below are twelve made-up receipts as CI's run of the real pipeline left them: review them yourself.</p>
+    <div class="chips"><span class="chip">Python 3.13</span><span class="chip">AWS Lambda</span><span class="chip">API Gateway + Cognito</span><span class="chip">S3</span><span class="chip">DynamoDB single-table</span><span class="chip">Claude on Bedrock</span><span class="chip">SQS + EC2 Spot</span><span class="chip">Terraform</span><span class="chip">moto</span></div>
+  </section>
+
+  <div id="stats" class="stats"></div>
+
+  <section id="review" class="panel app">
+    <div class="list">
+      <div id="filters" class="seg" role="tablist"></div>
+      <ul id="receipts"></ul>
+    </div>
+    <div class="photo" id="photo" aria-label="The receipt photo"></div>
+    <div class="detail" id="detail"></div>
+  </section>
+  <p class="muted small">Your edits stay in this page. In the app, saving sends <code>PATCH /receipts/{id}</code> with <code>If-Match: &lt;version&gt;</code> to the API Lambda, which writes DynamoDB with a condition on the version, as CI's run did.</p>
+
+  <section id="report" class="grid two">
+    <div class="panel">
+      <h2>Monthly report <span class="muted small">only checked receipts count</span></h2>
+      <div id="report-body"></div>
+    </div>
+    <div class="panel">
+      <h2>What CI checked on this run</h2>
+      <ul id="checked" class="checked"></ul>
+    </div>
+  </section>
+
+  <section id="aws">
+    <h2>How a receipt moves on AWS</h2>
+    <div class="flow panel"><pre class="mermaid">
+flowchart LR
+    APP([app]) -- POST /receipts --> API[API Lambda<br/>Cognito JWT]
+    API -- presigned POST --> APP
+    APP -- photo --> S3[(S3 receipts/)]
+    S3 -- ObjectCreated --> EX[extract Lambda]
+    EX -- image --> BR[Claude on Bedrock<br/>structured output]
+    BR --> CK{plain checks}
+    CK -- pass --> OK[EXTRACTED]
+    CK -- doubt --> RV[NEEDS_REVIEW]
+    OK & RV --> DB[(DynamoDB)]
+    APP -- PATCH with If-Match --> DB
+    APP -- zip --> S3I[(S3 imports/)] --> Q[[SQS]] --> W[EC2 workers<br/>0 to 3, Spot]
+    W --> S3
+    </pre></div>
+    <p class="muted" id="tf"></p>
+    <div id="tfchips" class="chips"></div>
+  </section>
+</main>
+<footer class="wrap">Tallybox is a portfolio project by Md. Jamshedul Hoque, built with AI-assisted engineering. It has not been deployed to a production account: CI runs the pipeline on moto, the in-memory AWS its tests use, with the model's readings written into the demo script. The receipts are made up.</footer>
+<script type="module" src="app.js"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: matchMedia('(prefers-color-scheme: light)').matches ? 'neutral' : 'dark' });
+</script>
+</body>
+</html>
