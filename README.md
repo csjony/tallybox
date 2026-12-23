@@ -1,18 +1,47 @@
+<div align="center">
+
 # Tallybox
 
-Tallybox turns photos of receipts into expense records. Someone snaps a receipt, the app uploads it straight to S3, Claude on Amazon Bedrock reads the merchant, date, amounts, tax and line items, plain checks decide whether a person needs to look, and the record lands in DynamoDB ready for a monthly report. A zip of hundreds of receipts goes through EC2 workers instead, because unpacking it can outlast a Lambda.
+**Receipt photos to expense records on AWS: Lambda, S3, DynamoDB and Claude on Amazon Bedrock, all in Terraform.**
 
-- **AWS:** Lambda (Python 3.13, arm64), API Gateway HTTP API with a Cognito JWT authorizer, S3, DynamoDB (single-table), Claude in Amazon Bedrock, SQS, EC2 Auto Scaling (Spot), CloudTrail, CloudWatch, KMS, SNS
-- **Infrastructure as code:** Terraform, all of it
-- **Code:** Python, Pydantic, the Anthropic SDK's Bedrock client, tested with moto
+<p><a href="https://csjony.github.io/tallybox/"><img alt="Review the receipts" src="https://img.shields.io/badge/Review%20the%20receipts-see%20it%20run-1e293b?style=for-the-badge"></a></p>
 
-> Portfolio project, built with AI-assisted engineering. It has not been deployed to a production account; the Terraform is validated and linted in CI.
+<p><a href="https://github.com/csjony/tallybox/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/csjony/tallybox/actions/workflows/ci.yml/badge.svg"></a>
+<a href="https://github.com/csjony/tallybox/actions/workflows/pages.yml"><img alt="Demo site build" src="https://github.com/csjony/tallybox/actions/workflows/pages.yml/badge.svg"></a><br>
+<img alt="Python 3.13" src="https://img.shields.io/badge/Python%203.13-3776AB?style=flat-square&logo=python&logoColor=white">
+<img alt="AWS Lambda" src="https://img.shields.io/badge/AWS%20Lambda-FF9900?style=flat-square">
+<img alt="DynamoDB" src="https://img.shields.io/badge/DynamoDB-4053D6?style=flat-square">
+<img alt="Amazon Bedrock" src="https://img.shields.io/badge/Amazon%20Bedrock-01A88D?style=flat-square">
+<img alt="Terraform" src="https://img.shields.io/badge/Terraform-844FBA?style=flat-square&logo=terraform&logoColor=white">
+<img alt="moto" src="https://img.shields.io/badge/moto-6E6E6E?style=flat-square">
+<img alt="license MIT" src="https://img.shields.io/badge/license%20MIT-64748b?style=flat-square"></p>
 
-**[Review the receipts yourself](https://csjony.github.io/tallybox/)**: CI runs the real pipeline (upload, the S3 event delivered twice, extraction, checks, DynamoDB records, a correction with optimistic locking, the monthly report) on in-memory AWS (moto) with twelve made-up receipts, and publishes them as a review queue. Open a receipt to see the photo next to what Claude read, the checks that flagged it and everything that happened to it; fix a misread total and watch the checks pass and the report update; save again from a "second tab" to get the 412 the API would send. The page proves on load that its copy of the checks gives the same answers as the Python code on every reading CI ran.
+</div>
 
-| A receipt waiting for a person | The monthly report |
-|---|---|
-| [![The review queue with a misread receipt](https://csjony.github.io/tallybox/shots/review.png)](https://csjony.github.io/tallybox/) | [![Totals per category from checked receipts](https://csjony.github.io/tallybox/shots/report.png)](https://csjony.github.io/tallybox/#report) |
+> Portfolio project, built with AI-assisted engineering. I designed it, reviewed every file and can walk through any part of it. It has not been deployed to a production account; the Terraform is validated and linted in CI.
+
+![Tallybox walkthrough: the review queue, a corrected receipt and the monthly report](docs/walkthrough.gif)
+
+CI runs the real pipeline on in-memory AWS (moto) with twelve made-up receipts, including the S3 event delivered twice, and publishes them as a review queue.
+
+## For reviewers
+
+**What it shows, in 30 seconds**
+
+- Event-driven AWS done carefully: idempotent processing when S3 delivers an event twice, and conditional writes in a single-table DynamoDB design.
+- Using an LLM for extraction with checks around it: plain rules decide when a person must look.
+- Batch work on EC2 Spot through SQS, with CloudTrail, CloudWatch alarms and KMS.
+- All infrastructure in Terraform, and tests on moto.
+
+**Code worth reading**
+
+| File | Why |
+| --- | --- |
+| [`src/tallybox/process.py`](src/tallybox/process.py) | The pipeline step, safe to run twice for one upload |
+| [`src/tallybox/extract.py`](src/tallybox/extract.py) | Reading a receipt with Claude on Bedrock and checking the result |
+| [`src/tallybox/store.py`](src/tallybox/store.py) | Single-table DynamoDB with optimistic locking |
+| [`infra/terraform/lambda.tf`](infra/terraform/lambda.tf) | Lambda, permissions and the S3 trigger |
+| [`tests/test_process.py`](tests/test_process.py) | Tests on moto |
 
 ## How it works
 
