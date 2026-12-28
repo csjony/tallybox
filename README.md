@@ -18,7 +18,7 @@
 
 </div>
 
-> Portfolio project, built with AI-assisted engineering. I designed it, reviewed every file and can walk through any part of it. It has not been deployed to a production account; the Terraform is validated and linted in CI.
+> Portfolio project, built with AI-assisted engineering.. It has not been deployed to a production account; the Terraform is validated and linted in CI.
 
 ![Tallybox walkthrough: the review queue, a corrected receipt and the monthly report](docs/walkthrough.gif)
 
