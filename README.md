@@ -20,7 +20,7 @@
 
 > Portfolio project, built with AI-assisted engineering. It has not been deployed to a production account; the Terraform is validated and linted in CI.
 
-![Tallybox walkthrough: the review queue, a corrected receipt and the monthly report](docs/walkthrough.gif)
+![Tallybox walkthrough: a misread receipt, the printed total used to fix it, the approved stamp and the next receipt](docs/walkthrough.gif)
 
 The demo is the review desk: CI runs the real pipeline on in-memory AWS (moto) with twelve made-up receipts, each S3 event delivered twice, and you check the four it wasn't sure of beside the paper they came from.
 
