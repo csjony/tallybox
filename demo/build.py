@@ -52,14 +52,17 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
             "tax": "6.13",
             "category": "meals",
             "confidence": 0.96,
-            "line_items": [{"description": "Two lunch menus", "amount": "32.27"}],
+            "line_items": [
+                {"description": "Lunch menu", "amount": "31.80"},
+                {"description": "Water", "amount": "6.60"},
+            ],
         },
     ),
     (
         "Train ticket",
         {
             "is_receipt": True,
-            "merchant": "Deutsche Bahn",
+            "merchant": "Rheinland Express",
             "purchase_date": day(5),
             "currency": "EUR",
             "total": "89.90",
@@ -91,12 +94,12 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
             "purchase_date": day(2),
             "currency": "EUR",
             "total": "4.50",
-            "tax": "7.30",
+            "tax": "7.18",
             "category": "office",
             "confidence": 0.88,
             "line_items": [
-                {"description": "Printer paper", "amount": "24.90"},
-                {"description": "Pens", "amount": "12.80"},
+                {"description": "Printer paper", "amount": "29.90"},
+                {"description": "Pens", "amount": "15.10"},
             ],
         },
     ),
@@ -105,7 +108,7 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
         {
             "is_receipt": True,
             "merchant": "Designly",
-            "purchase_date": day(-30),
+            "purchase_date": day(-29),
             "currency": "USD",
             "total": "29.00",
             "tax": "0",
@@ -119,7 +122,7 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
         "Taxi to the airport",
         {
             "is_receipt": True,
-            "merchant": "FreeNow",
+            "merchant": "Taxi Berger",
             "purchase_date": day(8),
             "currency": "EUR",
             "total": "34.60",
@@ -140,7 +143,10 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
             "tax": "29.78",
             "category": "meals",
             "confidence": 0.9,
-            "line_items": [{"description": "Dinner for six", "amount": "156.72"}],
+            "line_items": [
+                {"description": "Dinner", "amount": "156.00"},
+                {"description": "Drinks", "amount": "30.50"},
+            ],
         },
     ),
     (
@@ -175,7 +181,7 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
         "Flight to the client",
         {
             "is_receipt": True,
-            "merchant": "Lufthansa",
+            "merchant": "Nordwind Air",
             "purchase_date": day(11),
             "currency": "EUR",
             "total": "212.40",
@@ -189,7 +195,7 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
         "Airport parking",
         {
             "is_receipt": True,
-            "merchant": "Q-Park",
+            "merchant": "Parkhaus Terminal 2",
             "purchase_date": day(11),
             "currency": "EUR",
             "total": "18.00",
@@ -201,13 +207,83 @@ READINGS: list[tuple[str, dict[str, Any] | str]] = [
     ),
 ]
 
-# What is actually printed on each photo, where it differs from the reading (for the
-# drawn receipts on the demo page). The misread total and the missing date are the point.
+# What is printed on each photo, where it says more than the reading or something else (for the
+# drawn receipts on the demo page). The model misread four of them; a person can see why.
 PRINTED: dict[str, dict[str, Any]] = {
-    "Office supplies, misread total": {"total": "45.00"},
-    "Blurry coffee receipt": {"purchase_date": day(4), "blurry": True},
-    "Faded hotel receipt": {"faded": True},
+    "Lunch with a client": {
+        "place": "Lindenstraße 12, Berlin",
+        "time": "13:24",
+        "line_items": [
+            {"description": "2 x Lunch menu", "amount": "31.80"},
+            {"description": "1 x Water 0.75 l", "amount": "6.60"},
+        ],
+    },
+    "Train ticket": {
+        "place": "Köln to Berlin, 2nd class",
+        "time": "08:47",
+        "line_items": [
+            {"description": "Flex fare", "amount": "84.90"},
+            {"description": "Seat reservation", "amount": "5.00"},
+        ],
+    },
+    "Faded hotel receipt": {
+        "place": "Marktplatz 3, Köln",
+        "time": "10:05",
+        "faded": True,
+        "total": "148.00",
+        "tax": "9.68",
+        "line_items": [
+            {"description": "1 night, single", "amount": "132.00"},
+            {"description": "Breakfast", "amount": "16.00"},
+        ],
+    },
+    "Office supplies, misread total": {
+        "place": "Nordallee 41, Hamburg",
+        "time": "16:12",
+        "total": "45.00",
+        "crease": True,
+    },
+    "Software subscription": {
+        "place": "Invoice 2214",
+        "purchase_date": day(2),
+        "next_date": day(-29),
+        "line_items": [{"description": "Team plan, monthly", "amount": "29.00"}],
+    },
     "A photo of a cat": {"cat": True},
+    "Taxi to the airport": {
+        "place": "Berlin, car 118",
+        "time": "05:52",
+        "line_items": [{"description": "21.4 km", "amount": "34.60"}],
+    },
+    "Team dinner": {
+        "place": "Via Roma 8, Milano",
+        "time": "20:40",
+        "line_items": [
+            {"description": "6 x Dinner", "amount": "156.00"},
+            {"description": "Drinks", "amount": "30.50"},
+        ],
+    },
+    "Conference ticket": {"place": "Order 88120"},
+    "Blurry coffee receipt": {
+        "place": "Torstraße 90, Berlin",
+        "time": "09:16",
+        "purchase_date": day(4),
+        "blurry": True,
+        "line_items": [
+            {"description": "2 x Cappuccino", "amount": "5.80"},
+            {"description": "1 x Croissant", "amount": "2.00"},
+        ],
+    },
+    "Flight to the client": {
+        "place": "Berlin to Milano",
+        "time": "07:20",
+        "line_items": [{"description": "Economy, 1 bag", "amount": "212.40"}],
+    },
+    "Airport parking": {
+        "place": "Entry 06:31",
+        "time": "19:02",
+        "line_items": [{"description": "1 day", "amount": "18.00"}],
+    },
 }
 
 
@@ -274,7 +350,7 @@ def check_cases() -> list[dict[str, Any]]:
     variants: list[dict[str, Any]] = [r for _, r in READINGS if isinstance(r, dict) and r.get("is_receipt")]
     variants += [
         base | {"total": "45.00"},
-        base | {"total": "37.70", "tax": "0"},
+        base | {"total": "45.00", "tax": "0"},
         base | {"total": "-1"},
         base | {"merchant": ""},
         base | {"confidence": 0.79, "purchase_date": day(-1)},
@@ -368,8 +444,9 @@ def main(out: Path) -> None:
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "data.json").write_text(json.dumps(data, ensure_ascii=False))
-    for name in ("index.html", "app.js", "demo.css"):
+    for name in ("index.html", "app.js", "desk.css"):
         shutil.copy(HERE / name, out / name)
+    shutil.copytree(HERE / "fonts", out / "fonts", dirs_exist_ok=True)
     print(f"wrote {out}: {len(receipts)} receipts, {len(data['checks'])} check cases")
 
 

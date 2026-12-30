@@ -1,42 +1,37 @@
-// Opens the demo page, checks its proofs pass, reviews the misread receipt the
-// way a person would, and takes the README screenshots.
+// Opens the review desk on a desktop and a phone, fixes the misread receipt the way a person
+// would, checks the page with axe, and takes the README screenshots.
 // Usage: node shots.mjs <page-url> <out-dir>
+import AxeBuilder from "@axe-core/playwright";
 import { chromium } from "playwright";
 
 const [url, out] = process.argv.slice(2);
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: "dark", deviceScaleFactor: 2 });
 const errors = [];
-page.on("pageerror", (e) => errors.push(`page error: ${e.message}`));
-await page.goto(url, { waitUntil: "networkidle" });
-await page.waitForFunction(() => document.body.dataset.ready === "1", null, { timeout: 20_000 });
-if ((await page.evaluate(() => document.body.dataset.checks)) !== "ok") errors.push(`proofs failed: ${await page.locator("#checked").textContent()}`);
-
-// The misread office-supplies receipt.
-await page.locator("#receipts button", { hasText: "Papeterie Nord" }).click();
-await page.locator("#review").scrollIntoViewIfNeeded();
-await page.evaluate(() => window.scrollBy(0, -90));
-await page.waitForTimeout(300);
-await page.screenshot({ path: `${out}/review.png` });
-
-await page.fill('#fix input[name="total"]', "45.00");
-await page.waitForTimeout(150);
-const checks = await page.locator("#checks").textContent();
-if (!/All checks pass/.test(checks ?? "")) errors.push(`expected the fix to pass the checks, got: ${checks}`);
-await page.locator('#fix button[type="submit"]').click();
-await page.locator("#tab2").click();
-const saved = await page.locator("#saved").textContent();
-if (!/412/.test(saved ?? "")) errors.push(`expected a 412 from the second tab, got: ${saved}`);
-await page.locator(".trace summary").click();
-await page.evaluate(() => window.scrollBy(0, 60));
-await page.waitForTimeout(200);
-await page.screenshot({ path: `${out}/fixed.png` });
-
-await page.locator("#report").scrollIntoViewIfNeeded();
-await page.evaluate(() => window.scrollBy(0, -20));
-await page.waitForTimeout(200);
-await page.screenshot({ path: `${out}/report.png` });
-
+for (const [name, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]]) {
+  const page = await (await browser.newContext({ viewport })).newPage();
+  const shot = async (n) => { if (name === "desktop") await page.screenshot({ path: `${out}/${n}.png` }); };
+  page.on("pageerror", (e) => errors.push(`${name}: ${e.message}`));
+  await page.goto(url);
+  await page.locator("body[data-ready]").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  if ((await page.evaluate(() => document.body.dataset.checks)) !== "ok") errors.push(`proofs failed: ${await page.locator("#checked").textContent()}`);
+  await page.screenshot({ path: `${out}/${name}.png` });
+  const before = await page.locator("#report .sum").first().innerText();
+  // The misread total: click the printed one, approve, and it counts.
+  await page.locator('.paper [data-f="total"]').click();
+  if (!/adds up now/.test(await page.locator("#why").innerText())) errors.push(`${name}: the printed total didn't settle the checks`);
+  await shot("fixed");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.locator(".stamp").waitFor();
+  await page.waitForTimeout(300);
+  await shot("approved");
+  if ((await page.locator("#report .sum").first().innerText()) === before) errors.push(`${name}: the approved receipt isn't in the report`);
+  await page.locator("[data-next]").click();
+  await shot("next");
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) errors.push(`${name}: the page scrolls sideways`);
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  errors.push(...violations.map((v) => `${name}: ${v.id} on ${v.nodes[0].target}`));
+}
 await browser.close();
 if (errors.length) {
   console.error(errors.join("\n"));

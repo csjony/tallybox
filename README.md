@@ -22,7 +22,7 @@
 
 ![Tallybox walkthrough: the review queue, a corrected receipt and the monthly report](docs/walkthrough.gif)
 
-CI runs the real pipeline on in-memory AWS (moto) with twelve made-up receipts, including the S3 event delivered twice, and publishes them as a review queue.
+The demo is the review desk: CI runs the real pipeline on in-memory AWS (moto) with twelve made-up receipts, each S3 event delivered twice, and you check the four it wasn't sure of beside the paper they came from.
 
 ## For reviewers
 
