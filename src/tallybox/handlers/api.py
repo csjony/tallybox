@@ -6,10 +6,12 @@ GET   /receipts/{id}         one receipt, with a short-lived link to the image
 PATCH /receipts/{id}         a person's corrections (needs If-Match: <version>)
 GET   /reports/{month}       totals per currency and category
 POST  /imports               start a bulk import: returns a presigned POST for a zip of images
+GET   /imports/{id}          how the import went, and which files were left out and why
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -22,7 +24,15 @@ from pydantic import ValidationError
 
 from tallybox.config import Settings
 from tallybox.models import Correction
-from tallybox.store import ReceiptStore, StaleUpdate, create_import, month_report, new_receipt_id
+from tallybox.store import (
+    Incomplete,
+    ReceiptStore,
+    StaleUpdate,
+    create_import,
+    get_import,
+    month_report,
+    new_receipt_id,
+)
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -48,6 +58,7 @@ PUBLIC_FIELDS = (
     "version",
     "source",
 )
+IMPORT_FIELDS = ("import_id", "status", "added", "skipped", "skipped_files", "created_at", "finished_at")
 
 
 class HttpError(Exception):
@@ -93,8 +104,10 @@ def _user(event: dict[str, Any]) -> str:
 def _body(event: dict[str, Any]) -> dict[str, Any]:
     raw = event.get("body") or "{}"
     try:
+        if event.get("isBase64Encoded"):  # API Gateway does this to content types it doesn't take for text
+            raw = base64.b64decode(raw)
         body = json.loads(raw)
-    except json.JSONDecodeError as e:
+    except ValueError as e:
         raise HttpError(400, "body must be JSON") from e
     if not isinstance(body, dict):
         raise HttpError(400, "body must be a JSON object")
@@ -129,16 +142,16 @@ def list_receipts(event: dict[str, Any]) -> dict[str, Any]:
     return respond(200, {"month": month, "receipts": [public(i) for i in store.list_month(_user(event), month)]})
 
 
-def _receipt_id(event: dict[str, Any]) -> str:
+def _path_id(event: dict[str, Any], what: str) -> str:
     rid: str = (event.get("pathParameters") or {}).get("id", "")
     if not RID.match(rid):
-        raise HttpError(404, "receipt not found")
+        raise HttpError(404, f"{what} not found")
     return rid
 
 
 def get_receipt(event: dict[str, Any]) -> dict[str, Any]:
     settings, store, s3 = _deps()
-    item = store.get(_user(event), _receipt_id(event))
+    item = store.get(_user(event), _path_id(event, "receipt"))
     if item is None:
         raise HttpError(404, "receipt not found")
     body = public(item)
@@ -150,7 +163,7 @@ def get_receipt(event: dict[str, Any]) -> dict[str, Any]:
 
 def correct_receipt(event: dict[str, Any]) -> dict[str, Any]:
     _, store, _ = _deps()
-    user, rid = _user(event), _receipt_id(event)
+    user, rid = _user(event), _path_id(event, "receipt")
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     if "if-match" not in headers:
         raise HttpError(428, "send If-Match with the receipt's version")
@@ -164,6 +177,8 @@ def correct_receipt(event: dict[str, Any]) -> dict[str, Any]:
         raise HttpError(404, "receipt not found")
     try:
         item = store.apply_correction(user, rid, fix, version)
+    except Incomplete as e:
+        raise HttpError(400, "add the " + ", ".join(e.missing) + " first") from e
     except StaleUpdate as e:
         raise HttpError(409, "the receipt changed since you loaded it, or it is still being read") from e
     return respond(200, public(item), {"etag": f'"{item["version"]}"'})
@@ -193,6 +208,14 @@ def start_import(event: dict[str, Any]) -> dict[str, Any]:
     return respond(201, {"import_id": import_id, "upload": upload})
 
 
+def import_status(event: dict[str, Any]) -> dict[str, Any]:
+    _, store, _ = _deps()
+    item = get_import(store, _user(event), _path_id(event, "import"))
+    if item is None:
+        raise HttpError(404, "import not found")
+    return respond(200, {k: item[k] for k in IMPORT_FIELDS if k in item})
+
+
 ROUTES = {
     "POST /receipts": start_upload,
     "GET /receipts": list_receipts,
@@ -200,6 +223,7 @@ ROUTES = {
     "PATCH /receipts/{id}": correct_receipt,
     "GET /reports/{month}": report,
     "POST /imports": start_import,
+    "GET /imports/{id}": import_status,
 }
 
 

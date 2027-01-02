@@ -16,12 +16,14 @@ import shutil
 import sys
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import boto3
 from moto import mock_aws
+from PIL import Image
 
 from tallybox.extract import Extractor
 from tallybox.models import CATEGORIES, Correction, Extraction, review_reasons
@@ -31,7 +33,9 @@ from tallybox.store import ReceiptStore, StaleUpdate, month_report, new_receipt_
 HERE = Path(__file__).parent
 TABLE, BUCKET, USER = "tallybox-demo", "tallybox-demo-receipts", "demo-user"
 REVIEW_BELOW = 0.8
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 200
+_photo = BytesIO()
+Image.new("RGB", (300, 400), "white").save(_photo, "JPEG")
+JPEG = _photo.getvalue()  # the drawn receipts are on the page; the scripted model doesn't look
 TODAY = datetime.now(UTC).date()
 
 
@@ -426,8 +430,8 @@ def main(out: Path) -> None:
             store.apply_correction(USER, rid, Correction(total="40.00"), int(before["version"]))
             stale = "accepted (unexpected)"
         except StaleUpdate:
-            stale = "412"
-        assert stale == "412"
+            stale = "409"
+        assert stale == "409"
         review = {"id": rid, "before_version": int(before["version"]), "after": plain(fixed)}
         report_after = month_report([i for i in tbl.scan()["Items"] if str(i["SK"]).startswith("RECEIPT#")])
 

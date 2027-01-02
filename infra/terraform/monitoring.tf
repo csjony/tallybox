@@ -1,6 +1,40 @@
 resource "aws_sns_topic" "alerts" {
   name              = "${var.name}-alerts"
-  kms_master_key_id = "alias/aws/sns"
+  kms_master_key_id = aws_kms_key.alerts.arn
+}
+
+# The AWS-managed SNS key can't be used by CloudWatch: with it, alarms fire and nobody hears of it.
+resource "aws_kms_key" "alerts" {
+  description             = "${var.name} alert messages"
+  enable_key_rotation     = true
+  deletion_window_in_days = 14
+  policy                  = data.aws_iam_policy_document.alerts_key.json
+}
+
+data "aws_iam_policy_document" "alerts_key" {
+  statement {
+    sid       = "Account"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${local.partition}:iam::${local.account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "AlarmsMayPublish"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey*"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
 }
 
 resource "aws_sns_topic_subscription" "email" {

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -23,7 +25,7 @@ def normalize_currency(v: str | None) -> str | None:
     if v is None:
         return v
     v = v.strip().upper()
-    if len(v) != 3 or not v.isalpha():
+    if len(v) != 3 or not (v.isascii() and v.isalpha()):
         raise ValueError("currency must be a 3-letter ISO code")
     return v
 
@@ -66,8 +68,8 @@ class Correction(BaseModel):
     merchant: str | None = Field(default=None, min_length=1, max_length=120)
     purchase_date: date | None = None
     currency: str | None = None
-    total: Decimal | None = Field(default=None, ge=0)
-    tax: Decimal | None = Field(default=None, ge=0)
+    total: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
+    tax: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
     category: str | None = None
 
     @field_validator("currency")
@@ -87,6 +89,12 @@ class Correction(BaseModel):
         if not self.model_fields_set:
             raise ValueError("send at least one field to change")
         return self
+
+
+def still_missing(receipt: Mapping[str, Any]) -> list[str]:
+    """What an expense can't do without. A person can override a doubt, but not leave these out."""
+    names = {"merchant": "merchant", "purchase_date": "date", "total": "total", "currency": "currency"}
+    return [label for field, label in names.items() if receipt.get(field) in (None, "")]
 
 
 def review_reasons(x: Extraction, today: date, review_below: float) -> list[str]:

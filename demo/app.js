@@ -158,7 +158,7 @@ function detail() {
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const f = read(), changes = Object.fromEntries(FIELDS.filter((k) => String(f[k] ?? "") !== String(s[k] ?? "")).map((k) => [k, f[k]]));
-    const problem = validate(changes);
+    const problem = validate(f);
     if (problem) { $("after").innerHTML = `<span class="err">${esc(problem)}</span>`; return; }
     if (!Object.keys(changes).length) changes.category = s.category; // approving as it is still sends a field
     const version = Number(s.version);
@@ -170,8 +170,10 @@ function detail() {
   });
 }
 function validate(c) {
-  if ("merchant" in c && !c.merchant) return "Add the merchant first.";
-  if ("currency" in c && !/^[A-Z]{3}$/.test(c.currency)) return "The currency is three letters, such as EUR.";
+  // tallybox.models.still_missing: a doubt can be overridden, a gap can't.
+  const missing = [["merchant", "merchant"], ["purchase_date", "date"], ["total", "total"], ["currency", "currency"]].filter(([k]) => !c[k]).map(([, l]) => l);
+  if (missing.length) return `Add the ${missing.join(" and the ")} first.`;
+  if (!/^[A-Z]{3}$/.test(c.currency)) return "The currency is three letters, such as EUR.";
   for (const [k, l] of [["total", "total"], ["tax", "tax"]]) if (k in c && c[k] !== "" && (D.parse(c[k]) === null || D.cmp(D.parse(c[k]), [0n, 0]) < 0)) return `The ${l} should be a number, such as 45.00.`;
   return "";
 }
@@ -198,7 +200,7 @@ const render = () => { queue(); detail(); report(); };
   Object.assign(target, { total: data.review.after.total, status: "REVIEWED" });
   const same = JSON.stringify(monthReport(sim)) === JSON.stringify(data.report_after_review);
   items.push([same, `CI corrected the misread office-supplies total to ${data.review.after.total} (version ${data.review.before_version} to ${data.review.after.version}); this page's report gives the same totals as the Python report did.`]);
-  items.push([true, `A second save still holding version ${data.review.before_version} got 412 Precondition Failed from DynamoDB's condition, so nothing was overwritten.`]);
+  items.push([true, `A second save still holding version ${data.review.before_version} was refused by DynamoDB's condition (the API answers 409), so nothing was overwritten.`]);
   $("checked").innerHTML = items.map(([ok, t]) => `<li>${ok ? "" : "FAILED: "}${esc(t)}</li>`).join("");
   document.body.dataset.checks = items.every(([ok]) => ok) ? "ok" : "mismatch";
 })();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pytest
 
 from tallybox.handlers import api
 from tallybox.models import Extraction, Status
+from tallybox.store import finish_import
 
 from .conftest import GOOD
 
@@ -54,7 +56,7 @@ def test_upload_is_a_presigned_post_with_limits(env: SimpleNamespace) -> None:
     upload = body["upload"]
     assert upload["fields"]["key"] == f"receipts/{USER}/{body['receipt_id']}.png"
     assert upload["fields"]["Content-Type"] == "image/png"
-    policy = json.loads(__import__("base64").b64decode(upload["fields"]["policy"]))
+    policy = json.loads(base64.b64decode(upload["fields"]["policy"]))
     assert ["content-length-range", 1, 10 * 1024 * 1024] in policy["conditions"]
     assert env.store.get(USER, body["receipt_id"])["status"] == "UPLOADED"
 
@@ -111,6 +113,47 @@ def test_receipt_still_being_read_cannot_be_corrected(env: SimpleNamespace) -> N
     env.store.create_pending(USER, rid, f"receipts/{USER}/{rid}.jpg")
     status, _body, _ = call("PATCH /receipts/{id}", body={"total": "5"}, path={"id": rid}, headers={"If-Match": "0"})
     assert status == 409
+
+
+def test_a_reviewed_receipt_is_a_whole_expense(env: SimpleNamespace) -> None:
+    """One without a currency used to break the whole month's report."""
+    rid = "20270104T100000-00000001"
+    env.store.create_pending(USER, rid, f"receipts/{USER}/{rid}.jpg")
+    env.store.mark(USER, rid, Status.NEEDS_REVIEW, ["the model declined to read this image"])
+
+    def fix(body: dict[str, Any]) -> tuple[int, Any]:
+        return call("PATCH /receipts/{id}", body=body, path={"id": rid}, headers={"If-Match": '"1"'})[:2]
+
+    assert fix({"total": "12.00", "merchant": "Kiosk"}) == (400, {"error": "add the date, currency first"})
+    assert fix({"total": None, "merchant": "Kiosk", "purchase_date": "2026-11-03", "currency": "EUR"})[0] == 400
+    assert fix({"total": "1e40", "merchant": "Kiosk", "purchase_date": "2026-11-03", "currency": "EUR"})[0] == 400
+    whole = {"total": "12.00", "merchant": "Kiosk", "purchase_date": "2026-11-03", "currency": "EUR"}
+    assert fix(whole)[1]["status"] == "REVIEWED"
+    status, body, _ = call("GET /reports/{month}", path={"month": "2026-11"})
+    assert (status, body["totals"]) == (200, {"EUR": {"other": "12.00"}})
+
+
+def test_an_import_can_be_followed(env: SimpleNamespace) -> None:
+    import_id = call("POST /imports")[1]["import_id"]
+    path = {"id": import_id}
+    assert call("GET /imports/{id}", path=path)[1]["status"] == "WAITING"
+    finish_import(env.store, USER, import_id, 3, ["notes.txt: not an image"], "DONE")
+    status, body, _ = call("GET /imports/{id}", path=path)
+    assert status == 200
+    assert (body["added"], body["skipped_files"]) == ("3", ["notes.txt: not an image"])
+    assert not {"PK", "user", "s3_key"} & body.keys()
+    assert call("GET /imports/{id}", path=path, user="someone-else")[0] == 404
+
+
+def test_a_body_in_base64_is_read(env: SimpleNamespace) -> None:
+    event = {
+        "routeKey": "POST /receipts",
+        "body": base64.b64encode(b'{"content_type": "image/png"}').decode(),
+        "isBase64Encoded": True,
+        "requestContext": {"authorizer": {"jwt": {"claims": {"sub": USER}}}},
+    }
+    assert api.handler(event, None)["statusCode"] == 201
+    assert api.handler({**event, "body": "%%"}, None)["statusCode"] == 400
 
 
 def test_import_upload_and_unknown_route(env: SimpleNamespace) -> None:

@@ -64,6 +64,14 @@ resource "aws_s3_object" "worker_wheel" {
   source_hash = filemd5(var.worker_wheel)
 }
 
+# The same exact package versions, with hashes, as the tests and the Lambda use.
+resource "aws_s3_object" "worker_lock" {
+  bucket      = aws_s3_bucket.artifacts.id
+  key         = "worker/requirements.lock"
+  source      = "${path.module}/../../requirements.lock"
+  source_hash = filemd5("${path.module}/../../requirements.lock")
+}
+
 data "aws_iam_policy_document" "ec2_assume" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -97,7 +105,7 @@ data "aws_iam_policy_document" "worker" {
   }
   statement {
     sid       = "Records"
-    actions   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
     resources = [aws_dynamodb_table.receipts.arn]
   }
   statement {
@@ -198,6 +206,7 @@ resource "aws_launch_template" "worker" {
     queue_url  = aws_sqs_queue.imports.id
     wheel_s3   = "s3://${aws_s3_bucket.artifacts.id}/${aws_s3_object.worker_wheel.key}"
     wheel_name = basename(var.worker_wheel)
+    lock_s3    = "s3://${aws_s3_bucket.artifacts.id}/${aws_s3_object.worker_lock.key}"
   }))
 
   tag_specifications {
@@ -245,12 +254,15 @@ resource "aws_autoscaling_group" "worker" {
   }
 }
 
-# Scale on queue depth: one worker per waiting zip (up to the max), back to zero when idle.
+# Scale on queue depth while zips are waiting, back to zero when idle. Workers are only ever added
+# here: setting an exact number would stop ones that are in the middle of a zip.
 resource "aws_autoscaling_policy" "worker_backlog" {
   name                   = "${var.name}-backlog"
   autoscaling_group_name = aws_autoscaling_group.worker.name
   policy_type            = "StepScaling"
-  adjustment_type        = "ExactCapacity"
+  adjustment_type        = "ChangeInCapacity"
+  # An instance that is still starting counts, or every minute of waiting would add another.
+  estimated_instance_warmup = 180
 
   step_adjustment {
     metric_interval_lower_bound = 0

@@ -5,7 +5,9 @@ set -euo pipefail
 dnf install -y python3.12 python3.12-pip
 python3.12 -m venv /opt/tallybox
 aws s3 cp "${wheel_s3}" "/tmp/${wheel_name}" --region "${region}"
-/opt/tallybox/bin/pip install --quiet "/tmp/${wheel_name}"
+aws s3 cp "${lock_s3}" /tmp/requirements.lock --region "${region}"
+/opt/tallybox/bin/pip install --quiet --require-hashes -r /tmp/requirements.lock
+/opt/tallybox/bin/pip install --quiet --no-deps "/tmp/${wheel_name}"
 
 useradd --system --no-create-home tallybox || true
 
@@ -24,7 +26,7 @@ Environment=TMPDIR=/var/tmp
 ExecStart=/opt/tallybox/bin/tallybox-worker
 Restart=always
 RestartSec=5
-# SIGTERM lets the current zip finish its message handling cleanly before shutdown.
+# SIGTERM: stop after the current file and put the zip back in the queue.
 KillSignal=SIGTERM
 TimeoutStopSec=120
 NoNewPrivileges=true

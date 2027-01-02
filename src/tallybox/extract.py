@@ -15,19 +15,13 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
+from anthropic import transform_schema
 from pydantic import ValidationError
 
+from tallybox.images import BadImage, prepare
 from tallybox.models import CATEGORIES, Extraction, Status, review_reasons
 
 log = logging.getLogger(__name__)
-
-MEDIA_TYPES = {
-    b"\xff\xd8\xff": "image/jpeg",
-    b"\x89PNG": "image/png",
-    b"RIFF": "image/webp",
-    b"GIF8": "image/gif",
-}
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 SYSTEM = f"""You read photos of receipts for an expense app.
 Return what the receipt says, not what you expect it to say. If a field is not printed or you
@@ -54,15 +48,6 @@ class Outcome:
     model: str | None = None
 
 
-def sniff_media_type(data: bytes) -> str | None:
-    for magic, media in MEDIA_TYPES.items():
-        if data.startswith(magic):
-            if media == "image/webp" and data[8:12] != b"WEBP":
-                return None
-            return media
-    return None
-
-
 def make_client(region: str, fallback_model: str) -> MessagesClient:
     """Claude in Amazon Bedrock (bedrock-mantle), signed with the Lambda's or instance's IAM role."""
     from anthropic import AnthropicBedrockMantle, BetaRefusalFallbackMiddleware
@@ -80,14 +65,16 @@ class Extractor:
         self.client = client
         self.model = model
         self.review_below = review_below
-        self.schema = Extraction.model_json_schema()
+        # Structured outputs take a subset of JSON Schema and refuse the request otherwise: every object
+        # closed, no limits on lengths or numbers. The SDK turns the model into that subset, and
+        # Pydantic still holds the reply to the full rules below.
+        self.schema = transform_schema(Extraction)
 
     def read(self, image: bytes, today: date) -> Outcome:
-        media = sniff_media_type(image)
-        if media is None:
-            return Outcome(Status.FAILED, None, ["not a JPEG, PNG, WebP or GIF image"])
-        if len(image) > MAX_IMAGE_BYTES:
-            return Outcome(Status.FAILED, None, ["image is larger than 5 MB"])
+        try:
+            image, media = prepare(image)
+        except BadImage as e:
+            return Outcome(Status.FAILED, None, [str(e)])
 
         response = self.client.beta.messages.create(
             model=self.model,

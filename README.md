@@ -28,7 +28,7 @@ The demo is the review desk: CI runs the real pipeline on in-memory AWS (moto) w
 
 **What it shows, in 30 seconds**
 
-- Event-driven AWS done carefully: idempotent processing when S3 delivers an event twice, and conditional writes in a single-table DynamoDB design.
+- Event-driven AWS done carefully: an event that comes twice, a Lambda that dies halfway and a Spot instance taken away mid-zip each leave one record per receipt, through leases and conditional writes in a single-table DynamoDB design.
 - Using an LLM for extraction with checks around it: plain rules decide when a person must look.
 - Batch work on EC2 Spot through SQS, with CloudTrail, CloudWatch alarms and KMS.
 - All infrastructure in Terraform, and tests on moto.
@@ -38,6 +38,7 @@ The demo is the review desk: CI runs the real pipeline on in-memory AWS (moto) w
 | File | Why |
 | --- | --- |
 | [`src/tallybox/process.py`](src/tallybox/process.py) | The pipeline step, safe to run twice for one upload |
+| [`src/tallybox/worker.py`](src/tallybox/worker.py) | The Spot worker: an interrupted zip starts over and adds nothing twice |
 | [`src/tallybox/extract.py`](src/tallybox/extract.py) | Reading a receipt with Claude on Bedrock and checking the result |
 | [`src/tallybox/store.py`](src/tallybox/store.py) | Single-table DynamoDB with optimistic locking |
 | [`infra/terraform/lambda.tf`](infra/terraform/lambda.tf) | Lambda, permissions and the S3 trigger |
@@ -68,20 +69,21 @@ The demo is the review desk: CI runs the real pipeline on in-memory AWS (moto) w
 
 ### Reading receipts
 
-[extract.py](src/tallybox/extract.py) sends the image to Claude through `AnthropicBedrockMantle` (Claude in Amazon Bedrock, signed with the Lambda's IAM role, no keys) and asks for a JSON schema generated from the Pydantic model, so the reply always parses. The model is told to leave unreadable fields empty rather than guess. Then [models.py](src/tallybox/models.py) runs checks that don't trust the model:
+[extract.py](src/tallybox/extract.py) sends the image to Claude through `AnthropicBedrockMantle` (Claude in Amazon Bedrock, signed with the Lambda's IAM role, no keys) and asks for a JSON schema generated from the Pydantic model, so the reply always parses. Before that, [images.py](src/tallybox/images.py) turns phone photos upright and scales down the ones over the model's limits. The model is told to leave unreadable fields empty rather than guess. Then [models.py](src/tallybox/models.py) runs checks that don't trust the model:
 
 - confidence under the threshold (0.8 by default)
 - merchant, date, total or currency missing
 - total not positive, or tax larger than the total
 - date in the future
 - line items that add up to neither the total nor the total less tax
+- the same shop, day and total as another receipt (the same paper photographed twice)
 
-Any reason sends the receipt to `NEEDS_REVIEW` with the reasons listed, so the reviewer sees why. If the model declines, the client retries on a fallback model (the SDK's refusal middleware); if that also declines, or the reply is cut off, the receipt goes to review instead of being guessed. Files that aren't JPEG, PNG, WebP or GIF are rejected by their magic bytes before any model call.
+Any reason sends the receipt to `NEEDS_REVIEW` with the reasons listed, so the reviewer sees why. A reviewer can override a doubt but not leave a gap: a receipt without a date or a currency can't be approved, because it can't be added up. If the model declines, the client retries on a fallback model (the SDK's refusal middleware); if that also declines, or the reply is cut off, the receipt goes to review instead of being guessed. Files that aren't JPEG, PNG, WebP or GIF are rejected by their magic bytes before any model call.
 
 ### Reliability
 
-- **Duplicate events.** S3 can deliver an event twice. Processing first claims the object with a conditional write on its ETag, so the second delivery does nothing, while a real re-upload (new ETag) is read again.
-- **Retries.** If Bedrock throttles or fails, the claim is released and the event is retried twice, then lands in a dead-letter queue with an alarm.
+- **Duplicate events.** S3 can deliver an event twice. Processing first claims the object with a conditional write on its ETag, so the second delivery does nothing, while a real re-upload (new ETag) is read again. What a person has reviewed is never read over.
+- **Retries.** If Bedrock throttles or fails, the claim is released and the event is retried twice, then lands in a dead-letter queue with an alarm. The claim is a lease, so when the Lambda itself dies or times out, and nobody is left to release it, the retry takes over once it has run out.
 - **Bedrock quota.** Reserved concurrency on the extract Lambda caps parallel model calls, and a throttling alarm shows when uploads are waiting.
 - **Lost updates.** Corrections need `If-Match` with the record's version; DynamoDB rejects a stale version with a conditional check, and the API returns `409`.
 - **Abandoned uploads.** A receipt slot created for an upload that never arrives expires through DynamoDB TTL.
@@ -99,11 +101,12 @@ Receipt ids start with a UTC timestamp, so a user's receipts sort by time on the
 
 ### Bulk imports on EC2
 
-A zip of receipts can be gigabytes and take longer than Lambda's 15 minutes to unpack, so it goes to an SQS queue read by EC2 instances in an Auto Scaling group. The group stays at zero, a CloudWatch alarm on queue depth starts workers (Spot, Graviton), and it scales back to zero after 15 idle minutes. Each worker ([worker.py](src/tallybox/worker.py)):
+A zip of receipts can be gigabytes and take longer than Lambda's 15 minutes to unpack, so it goes to an SQS queue read by EC2 instances in an Auto Scaling group. The group stays at zero, a CloudWatch alarm on queue depth starts workers (Spot, Graviton) and only ever adds them, and it scales back to zero after 15 idle minutes. Each worker ([worker.py](src/tallybox/worker.py)):
 
 - refuses zips with too many files or too much uncompressed data, and skips entries that are too big or compress suspiciously well (zip bombs)
 - checks each file is really an image, then writes it to `receipts/`, where the normal Lambda reads it, so there is one extraction path
-- keeps the SQS message invisible while it works, and stops cleanly on SIGTERM (scale-in or Spot interruption), so an interrupted zip goes back to the queue
+- keeps the SQS message invisible while it works; on SIGTERM (scale-in or Spot interruption) it stops between two files and puts the zip back in the queue at once
+- gives each file an id made from the import and its place in the zip, so the worker that starts over adds nothing twice
 
 Instances have no SSH key and no inbound ports (Session Manager only), require IMDSv2, use encrypted disks, and run the worker as a locked-down systemd service.
 
@@ -112,7 +115,8 @@ Instances have no SSH key and no inbound ports (Session Manager only), require I
 - Receipts and records encrypted with a customer-managed KMS key; the bucket blocks public access and refuses non-TLS requests.
 - Each Lambda and the workers have their own least-privilege IAM role.
 - **CloudTrail** records management events in every region plus every read and write of a receipt image, with log file validation, archived to Glacier after 90 days. Metric filters alarm on root account use, repeated access-denied calls, bucket policy or public access changes, and KMS keys being disabled.
-- API Gateway throttling and access logs; Cognito sign-in with e-mail.
+- API Gateway throttling and access logs; Cognito sign-in with e-mail, by invitation unless `open_sign_up = true`, since every upload costs a model call.
+- Alarms go to an SNS topic under its own KMS key: with the AWS-managed one CloudWatch can't publish, and alarms fire unheard.
 
 ## API
 
@@ -126,13 +130,15 @@ All routes need a Cognito ID token (`Authorization: Bearer …`).
 | PATCH | `/receipts/{id}` | corrections, with `If-Match: "<version>"` |
 | GET | `/reports/2027-01` | totals per currency and category, and counts by status |
 | POST | `/imports` | presigned POST for a zip of receipts |
+| GET | `/imports/{id}` | how it went: files added, and the ones left out with the reason |
 
 ## Run the tests
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-make lint test      # ruff, mypy --strict, 31 tests against moto (S3, DynamoDB, SQS) and a fake model
+pip install --require-hashes -r requirements-dev.lock && pip install --no-deps -e .
+make lint test      # ruff, mypy --strict, tests against moto (S3, DynamoDB, SQS) and a fake model that
+                    # refuses the schemas the real API refuses
 ```
 
 ## Deploy
@@ -153,6 +159,7 @@ The model is a variable (`bedrock_model`, default `anthropic.claude-opus-5-5`, w
 ```
 src/tallybox/
   models.py         extraction schema, corrections, review checks
+  images.py         photos turned upright, scaled down, damaged ones refused
   extract.py        Claude on Bedrock call and outcome
   store.py          DynamoDB access
   process.py        one upload to one record (idempotent)

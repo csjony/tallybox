@@ -1,10 +1,14 @@
 import base64
 from datetime import date
+from io import BytesIO
 
-from tallybox.extract import Extractor, sniff_media_type
+from PIL import Image
+
+from tallybox.extract import Extractor
+from tallybox.images import LONGEST_SIDE, MAX_BYTES, prepare, sniff_media_type
 from tallybox.models import Status
 
-from .conftest import GOOD, JPEG, PNG, FakeClient, reply
+from .conftest import GOOD, JPEG, PNG, FakeClient, photo, reply
 
 TODAY = date(2027, 1, 10)
 
@@ -55,3 +59,25 @@ def test_not_a_receipt_and_not_an_image_fail() -> None:
     client = FakeClient()
     assert Extractor(client, "m", 0.8).read(b"%PDF-1.7", TODAY).status == Status.FAILED
     assert client.requests == []  # never sent to the model
+
+
+def test_a_large_sideways_phone_photo_is_turned_and_scaled_down() -> None:
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored sideways
+    big = photo(size=(4000, 3000), quality=95, exif=exif)
+    assert len(big) > MAX_BYTES
+    data, media = prepare(big)
+    assert media == "image/jpeg"
+    assert len(data) <= MAX_BYTES
+    with Image.open(BytesIO(data)) as im:
+        assert im.height == LONGEST_SIDE
+        assert im.width < im.height
+    # A small one that is upright goes as it came.
+    assert prepare(JPEG) == (JPEG, "image/jpeg")
+
+
+def test_a_damaged_photo_says_so_and_costs_no_model_call() -> None:
+    client = FakeClient()
+    outcome = Extractor(client, "m", 0.8).read(JPEG[: len(JPEG) // 3], TODAY)
+    assert (outcome.status, outcome.reasons) == (Status.FAILED, ["the image is damaged"])
+    assert client.requests == []

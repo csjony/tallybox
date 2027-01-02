@@ -62,3 +62,9 @@ variable "allowed_origins" {
   type        = list(string)
   default     = ["http://localhost:5173"]
 }
+
+variable "open_sign_up" {
+  description = "Let anyone create an account. Off: accounts are made in Cognito by an administrator."
+  type        = bool
+  default     = false
+}

@@ -33,8 +33,8 @@ data "aws_iam_policy_document" "extract" {
   }
   statement {
     sid       = "WriteRecords"
-    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
-    resources = [aws_dynamodb_table.receipts.arn]
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query"]
+    resources = [aws_dynamodb_table.receipts.arn, "${aws_dynamodb_table.receipts.arn}/index/GSI1"]
   }
   statement {
     sid       = "UseDataKey"
@@ -78,8 +78,8 @@ resource "aws_lambda_function" "extract" {
   handler          = "tallybox.handlers.on_upload.handler"
   filename         = var.lambda_package
   source_code_hash = local.lambda_hash
-  memory_size      = 512
-  timeout          = 120
+  memory_size      = 1024 # room to scale down a large photo
+  timeout          = 120  # keep under LEASE_SECONDS in store.py
   # Caps parallel model calls so a burst of uploads can't exhaust the Bedrock quota.
   reserved_concurrent_executions = var.extract_concurrency
 

@@ -4,6 +4,11 @@ resource "aws_cognito_user_pool" "users" {
   auto_verified_attributes = ["email"]
   deletion_protection      = "ACTIVE"
 
+  # Every upload costs a model call, so people are invited unless you open the door.
+  admin_create_user_config {
+    allow_admin_create_user_only = !var.open_sign_up
+  }
+
   password_policy {
     minimum_length    = 12
     require_lowercase = true
@@ -72,6 +77,7 @@ resource "aws_apigatewayv2_route" "routes" {
     "PATCH /receipts/{id}",
     "GET /reports/{month}",
     "POST /imports",
+    "GET /imports/{id}",
   ])
 
   api_id             = aws_apigatewayv2_api.http.id

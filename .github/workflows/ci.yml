@@ -21,7 +21,10 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -e ".[dev]"
+          cache-dependency-path: requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-dev.lock && pip install --no-deps -e .
+      - name: Known vulnerabilities in the locked packages
+        run: pip-audit --disable-pip --require-hashes -r requirements-dev.lock
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy

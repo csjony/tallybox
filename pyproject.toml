@@ -10,10 +10,10 @@ readme = "README.md"
 license = "MIT"
 authors = [{ name = "Md. Jamshedul Hoque" }]
 requires-python = ">=3.12"
-dependencies = ["anthropic[bedrock]>=2.20", "pydantic>=2.10", "boto3>=1.38"]
+dependencies = ["anthropic[bedrock]>=2.20", "pydantic>=2.10", "boto3>=1.38", "pillow>=12"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "moto[s3,dynamodb,sqs]>=5", "ruff>=0.11", "mypy>=1.15", "boto3-stubs[s3,dynamodb,sqs]"]
+dev = ["pytest>=8", "moto[s3,dynamodb,sqs]>=5", "ruff>=0.11", "mypy>=1.15", "boto3-stubs[s3,dynamodb,sqs]", "pip-audit>=2.9"]
 
 [project.scripts]
 tallybox-worker = "tallybox.worker:main"

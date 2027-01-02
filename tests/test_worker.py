@@ -7,8 +7,10 @@ import zipfile
 from types import SimpleNamespace
 
 from tallybox import worker
+from tallybox.extract import Extractor
+from tallybox.process import process_object
 
-from .conftest import BUCKET, JPEG, PNG
+from .conftest import BUCKET, GOOD, JPEG, PNG, FakeClient, reply
 
 USER = "user-1"
 IID = "20270104T100000-0000abcd"
@@ -81,7 +83,7 @@ def test_run_deletes_the_message_after_the_job(aws: SimpleNamespace) -> None:
     stop = threading.Event()
     original = worker.handle_message
 
-    def once(body: str, s3: object, store: object) -> list[str]:
+    def once(body: str, s3: object, store: object, stop_: object) -> list[str]:
         stop.set()
         return original(body, s3, store)  # type: ignore[arg-type]
 
@@ -98,3 +100,74 @@ def test_run_deletes_the_message_after_the_job(aws: SimpleNamespace) -> None:
 
 def test_ignores_events_for_other_keys(aws: SimpleNamespace) -> None:
     assert worker.handle_message(_event("receipts/x/y.jpg"), aws.s3, aws.store) == []
+
+
+def _receipts(aws: SimpleNamespace) -> list[str]:
+    return sorted(
+        o["Key"] for o in aws.s3.list_objects_v2(Bucket=BUCKET, Prefix=f"receipts/{USER}/").get("Contents", [])
+    )
+
+
+def test_an_interrupted_import_starts_over_without_adding_anything_twice(aws: SimpleNamespace) -> None:
+    """Spot instances are taken away mid-zip. The next worker used to add the first files again,
+    as new expenses."""
+    _start(aws, _zip({f"{n}.jpg": JPEG for n in "abc"}))
+    aws.sqs.send_message(QueueUrl=aws.queue, MessageBody=_event())
+    stop = threading.Event()
+
+    class TakenAway:
+        """S3 until the second upload, when the notice comes."""
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(aws.s3, name)
+
+        def put_object(self, **kwargs: object) -> object:
+            if len(_receipts(aws)) == 1:
+                stop.set()
+            return aws.s3.put_object(**kwargs)
+
+    worker.run(aws.queue, aws.sqs, TakenAway(), aws.store, stop)
+    first = _receipts(aws)
+    assert len(first) == 2
+
+    # One of them has already been read by the time the zip comes back.
+    etag = aws.s3.head_object(Bucket=BUCKET, Key=first[0])["ETag"]
+    process_object(aws.store, aws.s3, Extractor(FakeClient(reply(GOOD)), "m", 0.8), BUCKET, first[0], etag, 10_000_000)
+
+    [message] = aws.sqs.receive_message(QueueUrl=aws.queue)["Messages"]  # at once, not after the timeout
+    assert worker.handle_message(message["Body"], aws.s3, aws.store) == [IID]
+    assert _receipts(aws)[:2] == first
+    assert len(_receipts(aws)) == 3
+    assert aws.s3.head_object(Bucket=BUCKET, Key=first[0])["ETag"] == etag  # not uploaded, so not read, again
+    job = aws.table.get_item(Key={"PK": f"USER#{USER}", "SK": f"IMPORT#{IID}"})["Item"]
+    assert (job["status"], job["added"]) == ("DONE", 3)
+
+
+def test_a_file_that_cannot_be_read_does_not_stop_the_others(aws: SimpleNamespace) -> None:
+    data = bytearray(_zip({"broken.jpg": JPEG, "good.png": PNG}))
+    at = data.index(b"broken.jpg") + len("broken.jpg") + 5
+    data[at : at + 40] = b"\xff" * 40
+    _start(aws, bytes(data))
+    worker.handle_message(_event(), aws.s3, aws.store)
+    job = aws.table.get_item(Key={"PK": f"USER#{USER}", "SK": f"IMPORT#{IID}"})["Item"]
+    assert (job["status"], job["added"]) == ("DONE", 1)
+    assert job["skipped_files"] == ["broken.jpg: can't be read (damaged or password-protected)"]
+
+
+def test_one_failed_heartbeat_does_not_end_it() -> None:
+    beats: list[int] = []
+
+    class Sqs:
+        def change_message_visibility(self, **_: object) -> None:
+            beats.append(1)
+            if len(beats) == 1:
+                raise ConnectionError("blip")
+
+    beat = worker.Heartbeat(Sqs(), "q", "h")
+    beat._thread = threading.Thread(target=beat._run, args=(Sqs(), "q", "h", 0.01, 180), daemon=True)  # type: ignore[arg-type]
+    with beat:
+        for _ in range(200):
+            if len(beats) > 2:
+                break
+            threading.Event().wait(0.01)
+    assert len(beats) > 2

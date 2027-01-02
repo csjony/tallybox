@@ -2,19 +2,29 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
 import boto3
 import pytest
 from moto import mock_aws
+from PIL import Image
 
 from tallybox.store import ReceiptStore
 
 TABLE = "tallybox-test"
 BUCKET = "tallybox-test-receipts"
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 200
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 200
+
+
+def photo(kind: str = "JPEG", size: tuple[int, int] = (60, 90), **save: Any) -> bytes:
+    out = BytesIO()
+    Image.effect_noise(size, 40).convert("RGB").save(out, kind, **save)
+    return out.getvalue()
+
+
+JPEG = photo()
+PNG = photo("PNG")
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +75,21 @@ def reply(
     return SimpleNamespace(stop_reason=stop_reason, model=model, content=[SimpleNamespace(type="text", text=text)])
 
 
+def assert_strict(schema: Any) -> None:
+    """What the API itself refuses in a structured-output schema."""
+    if isinstance(schema, list):
+        for s in schema:
+            assert_strict(s)
+    if not isinstance(schema, dict):
+        return
+    if schema.get("type") == "object":
+        assert schema.get("additionalProperties") is False, "every object must be closed"
+    limits = {"minimum", "maximum", "minLength", "maxLength", "maxItems", "multipleOf"} & schema.keys()
+    assert not limits, f"not supported in a schema: {limits}"
+    for value in schema.values():
+        assert_strict(value)
+
+
 class FakeClient:
     """Stands in for AnthropicBedrockMantle: records requests, returns queued replies."""
 
@@ -74,6 +99,7 @@ class FakeClient:
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
 
     def _create(self, **kwargs: Any) -> Any:
+        assert_strict(kwargs["output_config"]["format"]["schema"])
         self.requests.append(kwargs)
         return self.replies.pop(0)
 
